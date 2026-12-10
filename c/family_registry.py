@@ -919,6 +919,35 @@ def _dsv4_geometry(config, context, _model_dir):
     return PlannerGeometry(state, fixed, workspace, experts)
 
 
+def _hy4_flash_geometry(config, context, _model_dir):
+    """Tencent Hy4-Flash: shared MLA latent KV cache (ring for SWA, full for sparse)
+    plus optional compressed DSA indexer caches. Engram tables stream from disk."""
+    section = config.get("text_config", config)
+    layers = _required_int(section, "num_hidden_layers", "hy4_flash")
+    experts = _required_int(section, "n_routed_experts", "hy4_flash")
+    hidden = _required_int(section, "hidden_size", "hy4_flash")
+    kv_lora = _required_int(section, "kv_lora_rank", "hy4_flash")
+    qk_rope = _required_int(section, "qk_rope_head_dim", "hy4_flash")
+    hc_mult = int(section.get("hc_mult", 4))
+    window = int(section.get("sliding_window", 512))
+    swa_pat = section.get("swa_pattern")
+    if isinstance(swa_pat, list) and len(swa_pat) >= layers:
+        n_swa = sum(1 for v in swa_pat[:layers] if v)
+    else:
+        lt = section.get("layer_types") or []
+        n_swa = sum(1 for v in lt[:layers] if v == "sliding_attention")
+    n_sparse = layers - n_swa
+    kv_stride = kv_lora + qk_rope
+    fixed = n_swa * min(window + 512, context) * kv_stride * 4   # the window and one 512-row prompt chunk
+    state = n_sparse * context * kv_stride * 4
+    if section.get("use_compressed_indexer") and int(section.get("index_topk", 0)) > 0:
+        idx_dim = int(section.get("index_head_dim", 128))
+        kpool = max(1, int(section.get("compressed_indexer_compress_ratio", 4)))
+        state += n_sparse * (context * 2 * idx_dim + ((context + kpool - 1) // kpool) * idx_dim) * 4
+    workspace = (hc_mult * hidden * 2 + hidden * 4) * 4
+    return PlannerGeometry(state, fixed, workspace, experts)
+
+
 def _dsv41_geometry(config, context, _model_dir):
     """DeepSeek V4.1 Flash: window ring, compressed KV and index keys, engram rows.
 
@@ -1012,6 +1041,32 @@ def _mimo_geometry(config, context, _model_dir):
     block = 64
     workspace = (block * hidden * 6 + block * heads * (head_dim + v_dim) * 2
                  + heads * context) * 4
+    return PlannerGeometry(state, fixed, workspace, experts)
+
+
+def _ergo_geometry(config, context, _model_dir):
+    """Amazon Ergo: GQA K/V in f32, every 4th layer global over the whole context, the
+    others a ring of `local_attention_window` rows that never grows.
+
+        global layers    context * kv_heads * head_dim * 2 * 4 (state)
+        sliding layers   min(window, context) * kv_heads * head_dim * 2 * 4 (fixed)
+
+    Workspace mirrors forward()'s per-block buffers at the default 64-row block, plus a
+    global layer's score row per head."""
+    layers = _required_int(config, "num_hidden_layers", "ergo")
+    experts = _required_int(config, "num_experts", "ergo")
+    hidden = _required_int(config, "hidden_size", "ergo")
+    heads = _required_int(config, "num_attention_heads", "ergo")
+    kv = _required_int(config, "num_key_value_heads", "ergo")
+    every = int(config.get("global_attention_every_n_layers", 4) or 4)
+    window = int(config.get("local_attention_window", config.get("sliding_window", 512)) or 512)
+    head_dim = hidden // heads
+    n_global = sum(1 for i in range(layers) if (i + 1) % every == 0)
+    row = kv * head_dim * 2 * 4
+    state = n_global * context * row
+    fixed = (layers - n_global) * min(window, context) * row
+    block = 64
+    workspace = (block * hidden * 6 + block * heads * head_dim * 3 + heads * context) * 4
     return PlannerGeometry(state, fixed, workspace, experts)
 
 
@@ -1116,6 +1171,34 @@ def _dsv41_resident_inventory(name, size, _config, _dtype=None):
     residency and a cap of zero, for a model whose resident trunk is 11 GB.
     """
     return 0 if _DSV41_ENGRAM.match(name) else size
+
+
+_ERGO_EXPERT = re.compile(r"^layers\.(\d+)\.feed_forward\.(?:up_proj|down_proj)(?:_scale)?$")
+
+
+def _ergo_expert_inventory(name, size, config, _dtype=None):
+    """Ergo's release keeps a layer's 256 experts in one tensor per projection (MXFP4
+    codes and their scales): each expert is a 256th of each."""
+    match = _ERGO_EXPERT.fullmatch(name)
+    if match is None:
+        return ()
+    experts = _required_int(config, "num_experts", "ergo")
+    if size % experts:
+        raise ValueError(f"ergo: expert tensor {name!r} is not divisible by {experts} experts")
+    per_expert = size // experts
+    layer = int(match.group(1))
+    return tuple((layer, expert, per_expert) for expert in range(experts))
+
+
+def _ergo_resident_inventory(name, size, _config, dtype=None):
+    """What ergo.c holds in RAM: not the embedding (8 GiB at F32, a row read from disk a
+    token, the release's name or a GGUF's), and the BF16 matrices at int8 (ERGO_DENSE_BITS=8,
+    the default), a GGUF's too (antirez's DwarfStar GGUF keeps the dense part BF16)."""
+    if name in ("tok_embeddings.weight", "token_embd.weight"):
+        return 0
+    if dtype in ("BF16", "GGUF_BF16"):
+        return size // 2
+    return size
 
 
 def _inkling_expert_inventory(name, size, config, _dtype=None):
@@ -1776,6 +1859,70 @@ FAMILIES = (
         # else, so a one-shot has nowhere to go but the gateway -- which is what
         # coli chat, coli serve and coli web already use.
         has_cli_adapter=False,
+    ),
+    FamilyDescriptor(
+        id="hy4_flash",
+        model_types=("hy_v4_flash",),
+        display_name="Hy4-Flash",
+        display_scale="220B",
+        reference_experts=512,
+        engine_artifact="hy4_flash",
+        engine_aliases=(),
+        engine_group="hy4_flash",
+        internal_arch="hy4_flash",
+        build_target="hy4_flash",
+        process_names=("hy4_flash",),
+        default_model_id="hy4-flash-colibri",
+        cli_adapter="hy4_flash",
+        gateway_adapter="hy4_flash",
+        planner_id="hy4_flash",
+        planner_geometry=_hy4_flash_geometry,
+        planner_unsupported_reason="",
+        supports_accelerator=True,
+        expert_inventory=_individual_expert_inventory(_GLM_EXPERT),
+        config_section="text_config",
+        limits=FamilyLimits(4096, 1048576, 1024, 16384, 16, 8, "CTX"),
+        capabilities=FamilyCapabilities(True, False, False, True, image=True),
+        has_gateway_adapter=True,
+        has_cli_adapter=False,
+    ),
+    FamilyDescriptor(
+        id="ergo",
+        model_types=("ergo",),
+        display_name="Ergo",
+        display_scale="1.1T",
+        # Amazon-FMR/Ergo: the MXFP4 release, read as it is
+        reference_experts=256,
+        engine_artifact="ergo",
+        split_dirs_env="ERGO_DIRS",
+        engine_aliases=(),
+        engine_group="ergo",
+        internal_arch="ergo",
+        build_target="ergo",
+        process_names=("ergo",),
+        default_model_id="ergo",
+        cli_adapter="ergo",
+        gateway_adapter="ergo",
+        planner_id="ergo",
+        planner_geometry=_ergo_geometry,
+        planner_unsupported_reason="",
+        # COLI_CUDA=1: the dense part on the card, then the CUDA expert tier in what it leaves
+        supports_accelerator=True,
+        expert_inventory=_ergo_expert_inventory,
+        resident_inventory=_ergo_resident_inventory,
+        config_section="root",
+        # top-8 routing: the engine raises any smaller cache to one routing step
+        limits=FamilyLimits(8192, 1048576, 1024, 16384, 1, 16, "CTX"),
+        # tools (<ctrl3>{json}<ctrl4>, parse_ergo_tool_calls), thinking (<ctrl1>..<ctrl2>,
+        # on by default as the template has it); text only
+        capabilities=FamilyCapabilities(True, False, False, True, logprobs_echo=True, submit_gbytes=True),
+        has_gateway_adapter=True,
+        # driven through the gateway (SERVE), as mimo
+        has_cli_adapter=False,
+        # render_chat_ergo's cue with thinking on (the template's default), the default system turn first
+        tune_prompt_template=("System<ctrl0>You are Ergo, a model built by Amazon. You are a helpful agent that is "
+                              "good at everything. Do not present yourself as a real human being; act as a helpful "
+                              "assistant.<ctrl100>\nUser<ctrl0>{prompt}<ctrl100>\nAssistant<ctrl0><ctrl1>"),
     ),
     FamilyDescriptor(
         id="mimo",

@@ -415,6 +415,38 @@ static const st_gg_name st_gg_mimo_layer[] = {
     {"ffn_down_exps.weight", "mlp.experts.%d.down_proj.weight"},
     {NULL, NULL}};
 
+/* Amazon Ergo (ergo): llama.cpp's names, as the release names them (ergo.c reads the release).
+ * Two matrices keep the GGUF's orientation under names of their own: the router [E, H] (the
+ * release's gate_kernel is [H, E]) and the shared expert's [out, in] (the release's (in, out)).
+ * The routed experts per expert, the [E][rows][cols] tensors split. */
+static const st_gg_name st_gg_ergo_glob[] = {
+    {"token_embd.weight", "tok_embeddings.weight"}, {"output_norm.weight", "norm.weight"},
+    {"output.weight", "output.weight"},
+    {NULL, NULL}};
+static const st_gg_name st_gg_ergo_layer[] = {
+    {"attn_norm.weight", "attention_norm.weight"}, {"attn_qkv.weight", "attention.wqkv.weight"},
+    {"attn_output.weight", "attention.wo.weight"},
+    {"attn_q_norm.weight", "attention.q_norm.weight"}, {"attn_k_norm.weight", "attention.k_norm.weight"},
+    {"post_attention_norm.weight", "post_attention_norm.weight"}, {"attn_resid_scale.weight", "post_attention_residual.scale"},
+    {"ffn_norm.weight", "ffn_norm.weight"}, {"post_ffw_norm.weight", "post_ffn_norm.weight"},
+    {"ffn_resid_scale.weight", "post_ffn_residual.scale"},
+    {"ffn_up.weight", "feed_forward.up.weight"}, {"ffn_down.weight", "feed_forward.down.weight"},
+    {"ffn_gate_inp.weight", "feed_forward.router.weight"}, {"exp_probs_b.bias", "feed_forward.router_bias"},
+    {"ffn_post_exp_norm.weight", "feed_forward.expert_output_norm.scale"},
+    {"ffn_up_shexp.weight", "feed_forward.shared_up.weight"}, {"ffn_down_shexp.weight", "feed_forward.shared_down.weight"},
+    {"ffn_post_shexp_norm.weight", "feed_forward.shared_expert_output_norm.scale"},
+    {"ffn_up_exps.weight", "feed_forward.experts.%d.up"}, {"ffn_down_exps.weight", "feed_forward.experts.%d.down"},
+    /* antirez's DwarfStar GGUF (antirez/ergo-gguf): the same tensors under names of its own, the
+     * matrices in the same orientation (the shared up's rows the release's columns, the router's
+     * too: checked against the release's bytes, layer 1) and the residual gates as released,
+     * not folded (layer 1's attention gate bit for bit) */
+    {"post_attn_norm.weight", "post_attention_norm.weight"}, {"attn_residual.weight", "post_attention_residual.scale"},
+    {"post_ffn_norm.weight", "post_ffn_norm.weight"}, {"ffn_residual.weight", "post_ffn_residual.scale"},
+    {"exp_probs_b.weight", "feed_forward.router_bias"},
+    {"ffn_exp_norm.weight", "feed_forward.expert_output_norm.scale"},
+    {"ffn_shexp_norm.weight", "feed_forward.shared_expert_output_norm.scale"},
+    {NULL, NULL}};
+
 /* OLMoE (olmoe): conversion/olmo.py OlmoeModel, the checkpoint's names; q and k as the
  * checkpoint has them (no rotary permutation). */
 static const st_gg_name st_gg_olmoe_glob[] = {
@@ -458,14 +490,66 @@ static const st_gg_name st_gg_q3vl_layer[] = {
     {"ffn_down.weight", "mlp.down_proj.weight"},
     {NULL, NULL}};
 
+/* Tencent Hy4-Flash (hy_v4_flash): iHC + hybrid Gated-MLA/DSA + SWA + Engram + LatentMoE.
+ * Both sparse and sliding-window layers share the same MLA latent geometry (split k_b and v_b);
+ * optional NextN/MTP blocks past num_hidden_layers keep their tensors cleanly mapped. */
+static const st_gg_name st_gg_hy4_glob[] = {
+    {"token_embd.weight", "model.embed_tokens.weight"}, {"output_norm.weight", "model.norm.weight"},
+    {"output.weight", "lm_head.weight"},
+    {"output_hc_fn.weight", "model.hc_head_fn"}, {"output_hc_base.weight", "model.hc_head_base"},
+    {"output_hc_scale.weight", "model.hc_head_scale"},
+    {"per_layer_token_embd.weight", "engram.embed.weight"},
+    {NULL, NULL}};
+static const st_gg_name st_gg_hy4_layer[] = {
+    {"attn_norm.weight", "input_layernorm.weight"}, {"attn_post_norm.weight", "post_proj_norm.weight"},
+    {"post_attention_norm.weight", "post_proj_norm.weight"},
+    {"ffn_norm.weight", "post_attention_layernorm.weight"}, {"ffn_post_norm.weight", "post_fc2_norm.weight"},
+    {"post_ffw_norm.weight", "post_fc2_norm.weight"},
+    {"hc_attn_fn.weight", "hc_attn_fn"}, {"hc_attn_base.weight", "hc_attn_base"}, {"hc_attn_scale.weight", "hc_attn_scale"},
+    {"hc_ffn_fn.weight", "hc_ffn_fn"}, {"hc_ffn_base.weight", "hc_ffn_base"}, {"hc_ffn_scale.weight", "hc_ffn_scale"},
+    {"attn_sinks.weight", "self_attn.learnable_sink_param"},
+    {"attn_q_a.weight", "self_attn.q_a_proj.weight"}, {"attn_q_a_norm.weight", "self_attn.q_a_layernorm.weight"},
+    {"attn_q_b.weight", "self_attn.q_b_proj.weight"},
+    {"attn_kv_a_mqa.weight", "self_attn.kv_a_proj_with_mqa.weight"}, {"attn_kv_a_norm.weight", "self_attn.kv_a_layernorm.weight"},
+    {"attn_k_b.weight", "self_attn.k_b_proj.weight"}, {"attn_v_b.weight", "self_attn.v_b_proj.weight"},
+    {"attn_output.weight", "self_attn.o_proj.weight"}, {"attn_gate.weight", "self_attn.linear_gate.weight"},
+    {"indexer.attn_k.weight", "self_attn.compressed_indexer.token_key_projection.weight"},
+    {"indexer.k_norm.weight", "self_attn.compressed_indexer.token_key_norm.weight"},
+    {"indexer_compressor_kv.weight", "self_attn.compressed_indexer.key_value_projection.weight"},
+    {"indexer_compressor_value.weight", "self_attn.compressed_indexer.key_value_projection.weight"},
+    {"indexer_compressor_gate.weight", "self_attn.compressed_indexer.key_gate_projection.weight"},
+    {"indexer_compressor_ape.weight", "self_attn.compressed_indexer.intra_group_ape"},
+    {"indexer_compressor_norm.weight", "self_attn.compressed_indexer.key_norm.weight"},
+    {"indexer.attn_q_b.weight", "self_attn.compressed_indexer.query_projection.weight"},
+    {"indexer.proj.weight", "self_attn.compressed_indexer.head_weight_projection.weight"},
+    {"engram_kv.weight", "engram.kv.weight"}, {"engram_kv_b.weight", "engram.kv_b.weight"},
+    {"engram_gate.weight", "engram.gate.weight"}, {"engram_lookup_norm.weight", "engram.lookup_norm.weight"},
+    {"engram_pre_gamma.weight", "engram.pre_gamma.weight"}, {"engram_hc_scale.weight", "engram.hc_scale.weight"},
+    {"ffn_gate.weight", "mlp.gate_proj.weight"}, {"ffn_up.weight", "mlp.up_proj.weight"},
+    {"ffn_down.weight", "mlp.down_proj.weight"},
+    {"ffn_gate_inp.weight", "mlp.gate.weight"}, {"exp_probs_b.bias", "mlp.gate.e_score_correction_bias"},
+    {"ffn_routed_down.weight", "mlp.routed_expert_down_proj.weight"},
+    {"ffn_routed_up.weight", "mlp.routed_expert_up_proj.weight"},
+    {"ffn_gate_shexp.weight", "mlp.shared_experts.gate_proj.weight"},
+    {"ffn_up_shexp.weight", "mlp.shared_experts.up_proj.weight"},
+    {"ffn_down_shexp.weight", "mlp.shared_experts.down_proj.weight"},
+    {"ffn_gate_exps.weight", "mlp.experts.%d.gate_proj.weight"},
+    {"ffn_up_exps.weight", "mlp.experts.%d.up_proj.weight"},
+    {"ffn_down_exps.weight", "mlp.experts.%d.down_proj.weight"},
+    {"nextn.eh_proj.weight", "eh_proj.weight"}, {"nextn.enorm.weight", "enorm.weight"},
+    {"nextn.hnorm.weight", "hnorm.weight"}, {"nextn.shared_head_norm.weight", "shared_head.norm.weight"},
+    {NULL, NULL}};
+
 static const st_gg_map st_gguf_maps[] = {
     {"olmoe", "model.layers.%d.", st_gg_olmoe_glob, st_gg_olmoe_layer, NULL, NULL},
     {"mimo2", "model.layers.%d.", st_gg_mimo_glob, st_gg_mimo_layer, NULL, NULL},
+    {"ergo", "layers.%d.", st_gg_ergo_glob, st_gg_ergo_layer, NULL, NULL},
     {"glm-dsa", "model.layers.%d.", st_gg_gdsa_glob, st_gg_gdsa_layer, NULL, NULL},
     {"mistral-large4", "model.layers.%d.", st_gg_ml4_glob, st_gg_ml4_layer, NULL, NULL},
     {"glm5-next", "model.language_model.layers.%d.", st_gg_g5n_glob, st_gg_g5n_layer, NULL, NULL},
     {"deepseek4", "layers.%d.", st_gg_dsv4_glob, st_gg_dsv4_layer, NULL, NULL},
     {"deepseek41", "layers.%d.", st_gg_dsv41_glob, st_gg_dsv41_layer, NULL, NULL},
+    {"hy_v4_flash", "model.layers.%d.", st_gg_hy4_glob, st_gg_hy4_layer, NULL, NULL},
     {"dflash", "mtp.%d.", st_gg_dflash_glob, st_gg_dsv41_layer, NULL, NULL},
     {"kimi-k3", "model.layers.%d.", st_gg_k3_glob, st_gg_k3_layer, NULL, NULL},
     {"inkling", "model.layers.%d.", st_gg_ink_glob, st_gg_ink_layer, NULL, NULL},

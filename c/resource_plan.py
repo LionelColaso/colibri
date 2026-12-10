@@ -2050,7 +2050,7 @@ def qwen38_int4_sidecar(info):
                 expert_bytes=record * want["experts"] * len(per_layer),
                 typical_expert_bytes=record, max_expert_bytes=record,
                 expert_bytes_by_layer=per_layer, per_cap_bytes=record * len(per_layer),
-                expert_fixed_bytes=0, qwen38_int4_experts=True)
+                expert_fixed_bytes=0, qwen38_int4_experts=True, qwen38_sidecar=lowbit or "int4g64")
 
 
 def _q38_mtp_igpu_defaults(env, vulkan):
@@ -3730,7 +3730,8 @@ def chat_context(model, env=None, kv_slots=1, available=None):
     limits = family.limits
     if family.modality != "text" or checkpoint_decides(resolved) or not limits.context_env:
         return None, "not a chat model"
-    for name in (limits.context_env,) + (("MIMO_CTX",) if family.id == "mimo" else ()):
+    own = {"mimo": ("MIMO_CTX",), "ergo": ("ERGO_CTX",)}.get(family.id, ())
+    for name in (limits.context_env,) + own:
         if env.get(name):
             return None, f"{name} is set"
     ram = env.get("RAM_GB", "")
@@ -3829,13 +3830,15 @@ def build_plan(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0,
     physical_cpus = physical_cpu_count() if physical_cpus is None else physical_cpus
     cpu_sockets = cpu_socket_count() if cpu_sockets is None else cpu_sockets
     resolved = info["resolved_family"]
-    if info.get("qwen38_int4_experts"):
-        # qwen38's CUDA tier streams FP8 experts only and stays off when the
-        # int4-g64 sidecar is in use (trunk included): plan the CPU.
+    if info.get("qwen38_int4_experts") and info.get("qwen38_sidecar") != "int4g64":
+        # qwen38's CUDA tier takes native FP8 experts and a whole int4-g64 sidecar
+        # (its int4 mode, priced by the sidecar's records); with a low-bit sidecar
+        # it stays off (trunk included): plan the CPU.
+        name = info.get("qwen38_sidecar")
         if gpu_indices or vram_gb > 0:
             raise ValueError(
-                "Qwen3.8 int4-g64 experts (experts-int4g64/) run on the CPU; "
-                "Q38_EXPERT_INT4=0 gives the GPU tier the FP8 experts")
+                f"Qwen3.8 {name} experts (experts-{name}/) run on the CPU; the GPU tier "
+                "takes the FP8 experts and the int4-g64 sidecar")
         gpus = []
     if not resolved.descriptor.supports_accelerator:
         if gpu_indices:
@@ -3904,7 +3907,14 @@ def build_plan(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0,
     # The base is colibri.c's slack (expert_avail: 1.2 + 2.5 GB and 64 experts in
     # flight). olmoe.c sets aside 0.5 GB of activations beside its resident dense
     # (model_init_range, #2785).
-    base_reserve = 0.5 * GB if family_id == "olmoe" else 1.2 * GB + 2.5 * GB + 64 * max_expert
+    # On macOS Qwen3.8's engine reads a GGUF's experts past the file cache (F_NOCACHE,
+    # Q38_DIRECT): the reads add nothing to the cache that slack was for, and half of it
+    # is enough. Qwen4 UD-Q4_K_XL on a 16 GB Mac: 54 slots a layer with the whole slack,
+    # 68 with half; 75 decoded fastest, 90 swapped.
+    slack = 2.5 * GB
+    if sys.platform == "darwin" and family_id == "qwen38" and str(env_now.get("Q38_DIRECT", "")).strip() != "0":
+        slack = 1.25 * GB
+    base_reserve = 0.5 * GB if family_id == "olmoe" else 1.2 * GB + slack + 64 * max_expert
     runtime_bytes = int(base_reserve +
                         info["expert_fixed_bytes"] + kv_bytes + kv_buffer + shared_dense_bytes)
     per_cap = info["per_cap_bytes"]

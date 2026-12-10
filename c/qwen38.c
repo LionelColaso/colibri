@@ -2114,6 +2114,9 @@ static void q38_report_request_split(const Model *m,const Q38ReqClock *clk,const
     Q38Timers prefill=q38_tm_delta(&clk->prefill_timers,&clk->timers);
     Q38Timers decode=q38_tm_delta(&m->timers,&clk->prefill_timers);
     q38_tm_report_bank(&prefill,"request prefill");
+#ifdef Q38_METAL
+    q38m_report();
+#endif
     q38_tm_report_bank(&decode,"request decode");   /* ms/forward here = per decode step */
     QtCounters now,tier[2];int tier_on=qt_counters(&now);
     tier[0]=q38_qt_delta(&clk->prefill_qt,&clk->qt);tier[1]=q38_qt_delta(&now,&clk->prefill_qt);
@@ -4046,7 +4049,7 @@ int main(int argc, char **argv) {
     g_capture_last_logit=ref_logits!=NULL||(getenv("DUMP")&&*getenv("DUMP"));
     if(is_ref){g_q38_mtp_oracle=full;g_q38_mtp_oracle_n=nfull;}   /* Q38_MTP_FORCE=accept|mixed */
     int64_t hist = q38_telemetry_init(snap, &m);
-    if (g_q38_gguf_tier) q38_tier_warm(&m, hist > 0);   /* the CUDA tier's warm start, the history's most used experts first */
+    if (g_q38_gguf_tier || g_q38_i4_tier) q38_tier_warm(&m, hist > 0);   /* the CUDA tier's warm start, the history's most used experts first */
 #ifdef COLI_CUDA
     if (g_cuda_chain) q38cc_dm_recheck(&m);   /* every expert on the card: the frame takes them, whatever the RAM cache's size */
     if (g_cuda_chain && m.mtp && q38cc_head_on_card(&m)) {
@@ -4681,6 +4684,9 @@ static void q38_vk_tier_start(Model *m,int cap){
         if(fm.kind==VKT_SRC_NONE)fprintf(stderr,"[VK] tier qwen38: the MTP head's experts mix formats; they stay on the CPU\n");
     }
     g_q38_vk_slot_bytes=ram_expert;
+    /* the chain's own mirrors, and every expert's room: the planned places come out of what is past them (#3325) */
+    const size_t chain_own=g_vk_chain?q38c_late_bytes(m,q38_vk_chain_ctx(m)):0;
+    const size_t every_expert=ram_expert*(size_t)c->experts*(size_t)c->layers;
     int igpu=q38_mtp_igpu_wanted(m,coli_vk_device_igpu_many_cu(),g_vk_chain==COLI_VK_CHAIN_ON);
     VktConfig vc={.engine="qwen38",.layers=c->layers,.experts=c->experts,.hidden=H,.inter=F,.topk=c->topk,
                   .gate_up=f,.down=fd,.act=VKT_ACT_SWIGLU,
@@ -4691,7 +4697,7 @@ static void q38_vk_tier_start(Model *m,int cap){
                   .ram_floor=q38_vk_tier_ram_reserve(m,c->topk,ram_expert,igpu),.ram_given=q38_vk_ram_given,
                   .ram_later=q38_state_later(m)+q38_ps_plan(m),
                   .dense_bytes=q38_vk_dense_bytes(m),
-                  .chain_bytes=g_vk_chain?q38c_late_bytes(m,q38_vk_chain_ctx(m))+q38c_places_bytes(m):0,
+                  .chain_bytes=g_vk_chain?chain_own+q38c_places_bytes(m,chain_own+q38_vk_dense_bytes(m)+every_expert):0,
                   .stage=g_vk_chain,   /* the chain stages a prompt chunk's host pool experts */
                   .in_ram=q38_vk_in_ram,.ram_ctx=m,
                   .load=q38_vk_load,.release=q38_vk_release,.load_ctx=m,.load_batch=q38_vk_load_batch,

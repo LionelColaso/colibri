@@ -224,6 +224,7 @@ int  vkc_dnrec(int KD, VkcBuf *cv, VkcBuf *ab, VkcBuf *z, VkcBuf *st, VkcBuf *pr
 #define VKC_EW_SSMAX    13   /* y = a * (e[e_off + h] * c[c_off + r] + e[e_off + C + h]), h = (i / D) % C, r = i / (D * C):
                               * Mistral-Large-4's SSMax (c the rows' log(pos + 1), e the heads' s, then b) */
 #define VKC_EW_LOOPGATE 14   /* y = (1 - tanh(a)) * c + tanh(b) * e: Inkling-2-Mini's loop gate (inkling2_chain.h) */
+#define VKC_EW_RELU2    15   /* y = max(a, 0)^2: Amazon Ergo's gateless MLP (ergo_vkchain.h) */
 typedef struct { int op, n, D, C, flags, e_row, y_off, a_off, b_off, c_off, e_off; float fc; } VkcEw;
 int  vkc_ew(VkcBuf *y, VkcBuf *a, VkcBuf *b, VkcBuf *c, VkcBuf *e, const VkcEw *p);
 /* chain_qsa.comp (mode 0: nb block keys from b0; mode 1: the selection of S rows, run as two dispatches that write the
@@ -698,6 +699,39 @@ typedef struct { int kind, nseg, per_row, len, block, flags, x_off, x_row, x_seg
 int vkc_dsv4_round(VkcBuf *x, VkcBuf *y, const VkcDsRound *p);
 typedef struct { int n, a_off, b_off, y_off; float lim; } VkcDsSwiglu;
 int vkc_dsv4_swiglu(VkcBuf *a, VkcBuf *b, VkcBuf *y, const VkcDsSwiglu *p);
+
+/* Hy4-Flash's layer ops (chain_hy4.comp, the twins of cuda_hy4c.cuh's; its comment has each one's arithmetic):
+ * the fields of cuda_chain.h's CcHy4* in the same order, the step buffer st of ints (CC_HY4_ST_*: the first row's
+ * slot, the indexer groups to pool, each row's RoPE positions and Engram mask), so a frame recorded once replays at
+ * any position. kv writes into the cache kv (a VkcBuf here) and the host's copy down (d_row 0: none); put with
+ * ints copies the step's int rows (the RoPE positions); attn reads the sinks from prm at sink_off and its bf16
+ * matrix [H][Q + V][K] from w, its scratch vkc_hy4_attn_floats floats for G rows at a time. */
+#define VKC_HY4_ST_POS0 0
+#define VKC_HY4_ST_P0   2
+#define VKC_HY4_ST_NP   3
+#define VKC_HY4_ST_ROW  8
+int vkc_hy4_ready(void);
+typedef struct { int S, H, D, mode, x_off, x_row, fn_off, sc_off, b_off, y_off, y_row, w_off, nw_off; float eps, hc_eps, mag, neps; } VkcHy4Hc;
+typedef struct { int S, H, D, rb, kv_off, kv_row, x_off, x_row, b_off, g_off, hs_off, pg_off; float eps; } VkcHy4Engram;
+typedef struct { int S, nseg, rb, x_off, x_row, x_seg, r_off, R, f_off, sec1, sec2; } VkcHy4Rope;
+typedef struct { int S, K, R, rb, x_off, x_row, nw_off, f_off, sec1, sec2, cap, d_off, d_row; float eps; } VkcHy4Kv;
+typedef struct { int S, W, rb, x_off, x_row, y_off, y_row, cap; } VkcHy4Put;
+typedef struct { int maxg, ID, kpool, R, vg_row, ape_off, nw_off, f_off, sec1, sec2; float eps; } VkcHy4Pool;
+typedef struct { int S, IH, ID, kpool, keep, tail, rb, q_off, q_row, w_off, w_row, gmax, sc_row, l_row; float wscale; } VkcHy4Sel;
+typedef struct { int S, G, H, Q, R, V, K, win, cap, lcap, l_row, q_off, q_row, o_off, o_row; float scale; int sink_off; } VkcHy4Attn;
+static inline size_t vkc_hy4_hc_floats(int S, int H, int D) { return (size_t)S * (size_t)((H * D + 1535) / 1536) * (size_t)(2 * H + 1); }
+static inline size_t vkc_hy4_attn_floats(const VkcHy4Attn *p) {
+    const size_t gh = (size_t)p->G * p->H, nz = (size_t)(p->lcap + 255) / 256;
+    return gh * ((size_t)(p->K + p->R) + (size_t)p->lcap + (size_t)p->K + nz * (size_t)p->K);
+}
+int vkc_hy4_hc(VkcBuf *x, VkcBuf *prm, VkcBuf *y, VkcBuf *w, VkcBuf *part, const VkcHy4Hc *p);
+int vkc_hy4_engram(VkcBuf *kv, VkcBuf *prm, VkcBuf *st, VkcBuf *x, const VkcHy4Engram *p);
+int vkc_hy4_rope(VkcBuf *x, VkcBuf *prm, VkcBuf *st, const VkcHy4Rope *p);
+int vkc_hy4_kv(VkcBuf *x, VkcBuf *prm, VkcBuf *st, VkcBuf *kv, VkcBuf *down, const VkcHy4Kv *p);
+int vkc_hy4_put(VkcBuf *x, VkcBuf *st, VkcBuf *y, const VkcHy4Put *p, int ints);
+int vkc_hy4_pool(VkcBuf *vg, VkcBuf *prm, VkcBuf *st, VkcBuf *rp, VkcBuf *pk, const VkcHy4Pool *p);
+int vkc_hy4_sel(VkcBuf *q, VkcBuf *w, VkcBuf *pk, VkcBuf *st, VkcBuf *sc, VkcBuf *list, const VkcHy4Sel *p);
+int vkc_hy4_attn(VkcBuf *q, VkcBuf *w, VkcBuf *kv, VkcBuf *prm, VkcBuf *st, VkcBuf *list, VkcBuf *scr, VkcBuf *o, const VkcHy4Attn *p);
 
 /* Big prefill chunks: the prompt rows an engine's chain runs per chunk. COLI_VK_CHAIN_ROWS=n
  * takes n (1..65535). Unset (or "auto"): the most rows, up to COLI_VK_CHAIN_ROWS_MAX
