@@ -59,7 +59,7 @@ typedef struct {
 typedef struct {
     int n_files;
     int *fds;
-    int *dfds;                /* each part opened again with O_DIRECT where there is one (gguf_read_direct), -1 none */
+    int *dfds;                /* each part opened again with O_DIRECT (macOS: F_NOCACHE) where there is one (gguf_read_direct), -1 none */
 #ifdef _WIN32
     HANDLE *wh;               /* each part opened again overlapped: reads that do not queue (gguf_read) */
 #endif
@@ -257,7 +257,8 @@ static int gguf_parse_one(gguf_ctx *g, int part, const char *path, int want_kv) 
         if (r.bad) { free(t->name); break; }
         /* 64.. are the engine's own interleaved forms (GQ_*_R16), built at load for whole groups
          * of 16 rows: never a file's type, or its rows are read as groups they do not fill */
-        int64_t rb = (t->type >= 0 && t->type < GQ_TYPE_MAX) ? gq_row_bytes(t->type, t->ne[0]) : -1;
+        /* GQ_F8_E4M3 (44) is the engine's id for the GGUF table's plain type 43 (below), never a file's */
+        int64_t rb = (t->type >= 0 && t->type < GQ_TYPE_MAX && t->type != GQ_F8_E4M3) ? gq_row_bytes(t->type, t->ne[0]) : -1;
         if (rb < 0) { r.bad = 1; snprintf(g->err, sizeof g->err, "%s: tensor %s: type %d (%s) cannot hold rows of %lld", path, t->name, t->type, gq_type_name(t->type), (long long)t->ne[0]); free(t->name); break; }
         int64_t rows = numel / t->ne[0];
         if (rb > INT64_MAX / rows) {
@@ -277,6 +278,18 @@ static int gguf_parse_one(gguf_ctx *g, int part, const char *path, int want_kv) 
         const uint64_t end = gguf_header_only ? (uint64_t)INT64_MAX : r.size;
         for (int i = t0; i < g->n_tensors; i++) {
             gguf_tensor *t = &g->t[i];
+            /* ggml type 43 is MXFP8 here (33 bytes a block of 32) but plain F8_E4M3 in the GGUF type table
+             * (AngelSlim's Hy4 Engram table): a type-43 tensor whose bytes, up to the next tensor or the end
+             * of the file, hold it at a byte a value plus less than one alignment of padding is E4M3. An
+             * intact MXFP8 tensor always has room for its 33/32 bytes, so it never matches.
+             * shortcut: "next tensor" assumes data in index order (GGUF writers lay it out so); a
+             * header read alone cannot tell the last tensor of a part, which then stays MXFP8 */
+            if (t->type == GQ_MXFP8 && t->off <= end && data <= end - t->off) {
+                const gguf_tensor *nx = i + 1 < g->n_tensors ? &g->t[i + 1] : NULL;
+                const uint64_t lim = nx && nx->off > t->off ? nx->off - t->off : end - data - t->off;
+                const int64_t e = gq_row_bytes(GQ_F8_E4M3, t->ne[0]) * (t->nbytes / gq_row_bytes(GQ_MXFP8, t->ne[0]));
+                if ((uint64_t)t->nbytes > lim && (uint64_t)e <= lim && lim - (uint64_t)e < alignment) { t->type = GQ_F8_E4M3; t->nbytes = e; }
+            }
             if (t->off % alignment || t->off > end || data > end - t->off || (uint64_t)t->nbytes > end - data - t->off) {
                 r.bad = 1;
                 if (gguf_header_only)
@@ -363,6 +376,9 @@ static int gguf_open(gguf_ctx *g, const char *path) {
         if (g->fds[p] < 0) { snprintf(g->err, sizeof g->err, "%s: %s", pp, strerror(errno)); gguf_close(g); return -1; }
 #if defined(O_DIRECT) && !defined(_WIN32)
         if (g->dfds) g->dfds[p] = open(pp, O_RDONLY | O_DIRECT);   /* refused (tmpfs, some FUSE): -1, buffered reads */
+#elif defined(__APPLE__)
+        /* macOS has no O_DIRECT: F_NOCACHE on a descriptor of its own reads past the unified buffer cache the same way */
+        if (g->dfds && (g->dfds[p] = open(pp, O_RDONLY)) >= 0 && fcntl(g->dfds[p], F_NOCACHE, 1) != 0) { close(g->dfds[p]); g->dfds[p] = -1; }
 #endif
 #ifdef _WIN32
         /* A handle from open() is synchronous, and Windows runs one I/O at a time on a synchronous
@@ -425,7 +441,7 @@ static int gguf_read(const gguf_ctx *g, const gguf_tensor *t, void *dst, int64_t
  * No twin, an aligned buffer refused or a short read: gguf_read. Safe in parallel. */
 #define GGUF_DIRECT_ALIGN 4096
 static int gguf_read_direct(const gguf_ctx *g, const gguf_tensor *t, void *dst, int64_t off, int64_t n) {
-#if defined(O_DIRECT) && !defined(_WIN32)
+#if (defined(O_DIRECT) || defined(__APPLE__)) && !defined(_WIN32)
     if (off < 0 || n < 0 || off > t->nbytes || n > t->nbytes - off) return -1;
     const int fd = g->dfds && t->file < g->n_files ? g->dfds[t->file] : -1;
     if (fd < 0 || n == 0) return gguf_read(g, t, dst, off, n);
