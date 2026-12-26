@@ -41,6 +41,10 @@ SOURCE_TOKEN = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/|'
     + GETENV.pattern, re.DOTALL)
 ROW = re.compile(r'^\s*\{"([A-Z0-9_]+)"\s*,')
+# The Windows loader reads its variables with GetEnvironmentVariableW, the wide
+# name in a `#define <NAME>_VAR L"COLI_..."` (backend_loader.c's
+# COLI_HIP_RUNTIME_DIR): such a define is a read too.
+WIDE_READ = re.compile(r'^\s*#\s*define\s+\w+_VAR\s+L"([A-Z0-9_]+)"', re.MULTILINE)
 
 
 def scan_sources():
@@ -49,7 +53,7 @@ def scan_sources():
     for root, dirs, files in os.walk(C_DIR):
         dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", "shaders")]
         for f in files:
-            if not f.endswith((".c", ".h", ".cu", ".m", ".mm")):
+            if not f.endswith((".c", ".h", ".inc", ".cu", ".cuh", ".m", ".mm")):
                 continue
             # coli_env.h is scanned like any other source: its own getenv() calls
             # (COLI_ENV_STRICT) are real reads. The table rows are `{"NAME",` and
@@ -58,6 +62,10 @@ def scan_sources():
             path = os.path.join(root, f)
             with open(path, errors="replace") as fh:
                 source = fh.read()
+                for m in WIDE_READ.finditer(source):
+                    n = source.count("\n", 0, m.start()) + 1
+                    found.setdefault(m.group(1), []).append(
+                        "%s:%d" % (os.path.relpath(path, C_DIR), n))
                 for m in SOURCE_TOKEN.finditer(source):
                     if m.group(1) is not None:
                         n = source.count("\n", 0, m.start()) + 1

@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://justvugg.github.io/colibri"><b>Website</b></a> ·
   <a href="https://discord.gg/RXV83nSZdk"><b>Discord</b></a> ·
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.it.md">Italiano</a> · <a href="README.ja.md">日本語</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a>
+  English · <a href="README.fa.md">Persian</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.it.md">Italiano</a> · <a href="README.ja.md">日本語</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a>
 </p>
 
 **Tiny engine, immense model.** colibri runs very large open models on the
@@ -213,7 +213,7 @@ downloads are the sizes Hugging Face lists for each repository.
 | Model | `--model` | Download | RAM | GPU | Measured |
 |---|---|---|---|---|---|
 | **Qwen3.6-35B-A3B**: chat with thinking and tools | `qwen36-35b` | 23 GB | 10 / 20 GB | CUDA, Vulkan (integrated too) | 6.0 tok/s on the CPU, 9.9 with Vulkan on the integrated GPU (A); 30.0 with CUDA (C) |
-| **Qwen4-35B-A3B** UD-Q4_K_XL: chat with thinking, pictures and tools, its MTP head (unsloth's GGUF, [qwen38.md](docs/qwen38.md#qwen4-35b-a3b)) | `qwen4-35b` | 37 GB | 10 / 28 GB | CUDA, Vulkan | 78-106 tok/s with CUDA, 72-133 with the DFlash2 drafter, 61-65 with Vulkan; 9.6-13 on the CPU (D) |
+| **Qwen4-35B-A3B** UD-Q4_K_XL: chat with thinking, pictures and tools, its MTP head (unsloth's GGUF, [qwen38.md](docs/qwen38.md#qwen4-35b-a3b)) | `qwen4-35b` | 37 GB | 10 / 28 GB | CUDA, Vulkan | 78-106 tok/s with CUDA, 72-133 with the DFlash2 drafter, 61-65 with Vulkan; 9.6-13 on the CPU (D); 9.1-11.1 on the CPU, 10.2-11.7 with Vulkan on the 4 GB card (E) |
 | Qwen4-35B-A3B GSQ-RCO IQ3_XXS: the same in 3.25 bits a weight, 14 GB of weights for the card (ISTA-DASLab's GGUF) | `qwen4-35b-iq3` | 38 GB | 8 / 18 GB | CUDA, Vulkan | 105-132 tok/s with CUDA, 79-80 with Vulkan; the IQ2_S build 118-140 with CUDA (D) |
 | Qwen3-Coder-30B-A3B UD-Q4_K_XL: code and tool calls, no thinking (unsloth's GGUF) | `qwen3-coder` | 17.7 GB | 8 / 18 GB | CUDA, Vulkan (integrated too) | 123.9-124.8 tok/s with CUDA, 107.5-109.0 with Vulkan (D); 26.1-27.5 on the CPU (A) |
 | Qwen3-Coder-30B-A3B UD-Q3_K_XL: 3-bit experts, for 16 GB | `qwen3-coder-q3` | 13.8 GB | 7 / 15 GB | CUDA, Vulkan (integrated too) | 28.9-30.4 tok/s on the CPU (A) |
@@ -226,6 +226,13 @@ downloads are the sizes Hugging Face lists for each repository.
 | Flint UD-Q3_K_XL: 3-bit experts, for 16 to 24 GB of RAM | `flint-q3` | 18 GB | 7 / 21 GB | CUDA, Vulkan | 115.8-119.2 tok/s with CUDA, 102.1-106.9 with Vulkan, a 2.5K-token prompt at 2995 and 2656 tok/s (D); 16.6-24.3 on the CPU (A) |
 | Ternary-Bonsai-2-9B: the same at 9B | `bonsai-9b` | 2.6 GB | 4 / 6 GB | CUDA, Vulkan | 100.9-105.2 tok/s with CUDA, 56.8-60.5 with Vulkan (D); 21.6-23.3 on the CPU (A) |
 | Ternary-Bonsai-2-4B: the same at 4B | `bonsai-4b` | 1.2 GB | 3 / 4 GB | CUDA, Vulkan | 175.7-183.0 tok/s with CUDA, 109.2-110.6 with Vulkan (D); 34.8-39.2 on the CPU (A) |
+| **Qwen3.5-9B** Q4_K_M: official Qwen checkpoint, Apache 2.0 (unsloth's GGUF, [gguf.md](docs/gguf.md#small-official-qwen-ggufs)) | `qwen3.5-9b` | 5.68 GB | 7 / 9 GB | CUDA, Vulkan | 5.64-5.84 tok/s on the CPU (E) |
+| **Qwen3.5-4B** Q4_K_M | `qwen3.5-4b` | 2.74 GB | 5 / 7 GB | CUDA, Vulkan | 10.10-10.25 tok/s on the CPU (E) |
+| **Qwen3.5-2B** Q4_K_M | `qwen3.5-2b` | 1.28 GB | 3 / 5 GB | CUDA, Vulkan | 21.52-21.84 tok/s on the CPU (E) |
+| **Qwen3.5-0.8B** Q4_K_M | `qwen3.5-0.8b` | 0.53 GB | 2 / 4 GB | CUDA, Vulkan | 43.63-45.82 tok/s on the CPU (E) |
+| **Qwen3-4B** Q4_K_M | `qwen3-4b` | 2.50 GB | 4 / 6 GB | CUDA, Vulkan | 11.32-12.02 tok/s on the CPU (E) |
+| **Qwen3-1.7B** Q4_K_M | `qwen3-1.7b` | 1.11 GB | 3 / 5 GB | CUDA, Vulkan | 23.14-25.11 tok/s on the CPU (E) |
+| **Qwen3-0.6B** Q4_K_M | `qwen3-0.6b` | 0.40 GB | 2 / 4 GB | CUDA, Vulkan | 64.85-65.56 tok/s on the CPU (E) |
 | **Qwen-Image-2.1**: text to picture, non-commercial licence; with less RAM, [its GGUFs](docs/qwen-image.md#gguf-unsloth): 10 GB on disk, a 5.9 GB peak | `qwen-image-2.1` | 33 GB | 12 / 18 GB | CUDA, Vulkan | one 768x512 picture in 2 min 40 s (8 Zen 4 cores, CPU); its int8 transformer 0.79 s a 512x512 step with CUDA (D) |
 
 **Large models, whose experts stream from the disk** (the disk sets the speed:
@@ -256,6 +263,9 @@ a fast NVMe drive helps most)
 | Qwen3.8-27B (dense): text and images | 56 GB, 51 GB after conversion | 20 GB in int4, 30 GB in int8 | Vulkan | 3.45 tok/s in int4, 2.1 in int8 (16-thread CPU server) |
 | **GLM-5.3-Flash** (321B): vision and tools | 328 GB, converted shard by shard to 195 GB | 25 GB | CUDA, Vulkan | about 20 s per token warm, 44 s cold (6 cores, 25 GB, ordinary disk) |
 | **DeepSeek V4.1 Flash** (552B): vision and tools, no conversion but a one-off preparation | 510 GB | about 18 GB plus the expert cache (24.8 GB peak with 8 per layer) | Vulkan | 0.21-0.24 tok/s (16-thread CPU server holding 68% of the experts) |
+| **Hy4-Flash** | 220B-A12B | LatentMoE + Gated-MLA/DSA + SWA + iHC + Engram (hy4_flash, int4g64 / GGUF) |
+| **Ergo** | 1.1T-A55B | GQA, sliding window + global NoPE layers, relu² MoE with per-expert norms (ergo, the MXFP4 release as it is / GGUF, CPU and CUDA) |
+| **NemoChonk-Nano** | 95B-A7B | Gated DeltaProduct + DSA attention, latent MoE with a shortcut expert, MTP head, contexts to 1M (nemochonk, int4g64 / MXFP4 experts, CPU and CUDA) |
 
 <a id="from-a-gguf"></a>
 
@@ -278,7 +288,7 @@ and MXFP4. The engines of every chat model above read GGUFs too
 | **Ternary-Bonsai-2.5-27B**, **2-9B**, **2-4B** (dense, every weight -1, 0 or +1): thinking and tools, Apache 2.0 ([gguf.md](docs/gguf.md#prism-mls-ternary-files-prismhadamard)) | Prism ML, Q2_0 1.2 GB (4B) to 7.9 GB (2.5-27B with its MTP head) | CUDA, Vulkan | 2.5-27B with its head: 44.3-74.7 tok/s with CUDA, 17.6-30.6 with Vulkan (D), 9.2-14.8 on the CPU (A) |
 | **LFM3-VL-2B**: text, pictures and tools, LFM Open License | LiquidAI, QAD-Q4_0 to BF16 (or the checkpoint, converted) | CUDA, Vulkan | Q4_K_M: 235.1 tok/s with CUDA, 214.1 with Vulkan, 34.5 on the CPU (D) |
 | **Qwen-Image-2.1** and its **Turbo**: text to picture, non-commercial licence ([qwen-image.md](docs/qwen-image.md#gguf-unsloth)) | unsloth, Q2_K 2.5 GB to F16 14.2 GB, with a Qwen3-VL-8B-Instruct GGUF as the text encoder | CUDA, Vulkan | Turbo Q4_K_M, 1024x1024 in 8 steps: 24 s with CUDA (1.6 s a step), 47 s with Vulkan (4.2 s a step) (D); at 512x512 8.4-9.3 s a step on the CPU (A) |
-| **Qwen4-35B-A3B** (35B, 3B active, a 20B n-gram table): text, pictures, thinking and tools ([qwen38.md](docs/qwen38.md#qwen4-35b-a3b)) | unsloth, UD-IQ1_M 22 GB to Q8_0 60 GB with the n-gram table; ISTA-DASLab's GSQ-RCO, IQ2_S 13.4 GB to IQ3_S 16.6 GB, the n-gram table apart (BF16 41 GB or Q8_0 22 GB, linked on import); pictures through its mmproj | CUDA, Vulkan | UD-Q4_K_XL: 78-106 tok/s with CUDA, 61-65 with Vulkan, 9.6-13 on the CPU (D) |
+| **Qwen4-35B-A3B** (35B, 3B active, a 20B n-gram table): text, pictures, thinking and tools ([qwen38.md](docs/qwen38.md#qwen4-35b-a3b)) | unsloth, UD-IQ1_M 22 GB to Q8_0 60 GB with the n-gram table; ISTA-DASLab's GSQ-RCO, IQ2_S 13.4 GB to IQ3_S 16.6 GB, the n-gram table apart (BF16 41 GB or Q8_0 22 GB, linked on import); pictures through its mmproj | CUDA, Vulkan | UD-Q4_K_XL: 78-106 tok/s with CUDA, 61-65 with Vulkan, 9.6-13 on the CPU (D), 9.1-11.1 on the CPU and 10.2-11.7 with Vulkan on a 4 GB card (E) |
 | **Qwen3-Coder-30B-A3B**: code and tool calls, Apache 2.0 ([qwen36.md](docs/qwen36.md#unsloths-ggufs-the-setups-qwen3-coder)) | unsloth, UD-IQ1_S 8.9 GB to UD-Q8_K_XL 36.0 GB | CUDA, Vulkan | UD-Q4_K_XL: 123.9-124.8 tok/s with CUDA, 107.5-109.0 with Vulkan (D), 26.1-27.5 on the CPU (A) |
 
 The larger models of the tables above from their GGUFs, on the same machine: [Benchmarks](#large-models-on-the-same-machine).
@@ -298,7 +308,9 @@ Radeon 780M);
 **C** an RTX 3070 8 GB in a Threadripper 3945WX box, with the dense layers and
 the DeltaNet layers on the card (per-row int4 container);
 **D** an i5-13500 with 62 GB of RAM, an RTX PRO 4000 Blackwell SFF (24 GB) and two
-NVMe drives in an md array: the machine of [the benchmark tables](#benchmarks).
+NVMe drives in an md array: the machine of [the benchmark tables](#benchmarks);
+**E** an Intel Core i5-10500H laptop (6 cores / 12 threads, up to 4.5 GHz,
+32 GB DDR4, NVMe, GTX 1650 4 GB, unused for these measurements except the Qwen4-35B-A3B Vulkan ones).
 Each number comes from its model's page in [docs/](docs/) or from
 [the benchmark tables](docs/benchmarks.md), with the exact settings.
 
@@ -395,7 +407,7 @@ Qwen3.8-Flash-Next, Qwen3.6 with the models it runs, OLMoE and the decision
 engines (Laya, GLiNER2.5-Decide). On
 Windows the CUDA engine is a separate DLL ([windows.md](docs/windows.md)), and
 every release ships it built: `colibri-<version>-windows-x86_64-cuda.zip` has
-`coli_cuda.dll` (cards of compute capability 8.0 and newer) and the colibri,
+`coli_cuda.dll` (cards of compute capability 7.5 and newer) and the colibri,
 glm53, qwen36, qwen38, kimi_k3, deepseek_v41, mimo, inkling, olmoe, laya and
 gliner_decide engines that load it,
 with DeepSeek V4's own CUDA DLLs.
@@ -436,7 +448,7 @@ Unpack it over the main archive and the setup picks CUDA.
   13 and a V100, in [#1852](https://github.com/JustVugg/colibri/issues/1852)),
   the setup sees it before building and uses the card through Vulkan, saying
   why; a CUDA 12.x toolkit brings the CUDA path back.
-  DeepSeek V4's CUDA tier also builds for Pascal and Turing
+  DeepSeek V4's CUDA tier also builds for Pascal, Volta and Turing
   (`CUDA_ARCH=portable-pre-ampere NO_TC=1`).
 
 All of it: [docs/cuda.md](docs/cuda.md).
@@ -448,6 +460,15 @@ engines ([docs/metal.md](docs/metal.md)). The release's macOS archive has
 `colibri`, `inkling` and `kimi_k3` built with it: `COLI_METAL=1` (`K3_METAL=1`
 for Kimi K3) turns it on, and without it they run on the CPU. From source,
 build with `METAL=1`; the one-step setup builds for the CPU.
+
+### Intel NPU (experimental)
+
+On Windows laptops with an Intel Core Ultra NPU ("Intel AI Boost"), an opt-in
+lane runs the routed experts of Inkling-2 GGUF **prompt chunks** on the NPU
+through OpenVINO (`coli run --npu`, an `NPU=1` build and the optional
+`coli_npu.dll` helper). Decode stays on the CPU, where it is faster. The lane
+checks that its graphs really execute on the NPU, computes in fp16, and is
+measured, limitations included, in [docs/intel-npu.md](docs/intel-npu.md).
 
 <a id="system-one-mode-ask-a-closed-question"></a>
 
@@ -822,6 +843,7 @@ well-controlled failure is worth more here than an unexplained fast number.
 | Vulkan: the expert tier, the dense chain, cards without Resizable BAR | [vulkan.md](docs/vulkan.md) |
 | CUDA, and Qwen3.6's CUDA tier | [cuda.md](docs/cuda.md), [qwen36-cuda-tier.md](docs/qwen36-cuda-tier.md) |
 | Apple Silicon, Windows | [metal.md](docs/metal.md), [windows.md](docs/windows.md) |
+| NPUs: Intel (OpenVINO), AMD Ryzen AI (XDNA2) | [intel-npu.md](docs/intel-npu.md), [xdna.md](docs/xdna.md) |
 | Tuning, the learning cache, prefetch | [tuning.md](docs/tuning.md) |
 | Speculative decoding: the MTP heads, prompt lookup, the gate | [speculative.md](docs/speculative.md) |
 | Several SSDs, several machines | [multidisk.md](docs/multidisk.md), [cluster.md](docs/cluster.md) |
@@ -960,3 +982,7 @@ these is used or reimplemented in the tree today:
 ## License
 
 Apache 2.0, Copyright 2026 Vincenzo Fornaro. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Each model keeps the licence its authors gave it (GLM-5.2 weights are released by Z.ai under MIT; Qwen-Image-2.1 is for non-commercial use only).
+
+## Community macOS app
+
+[Colibri for macOS](https://github.com/Satoru-ita/colibri-macos) is an independently maintained SwiftUI client for Apple Silicon Macs running macOS 26 or later. Its [releases](https://github.com/Satoru-ita/colibri-macos/releases) include the app and installation information.

@@ -729,7 +729,7 @@ static struct {
                                    * down, gt[2 * layer + {0,1}] (the MTP head's at index nl) */
     size_t exp_bytes;             /* one expert on the device */
 } g_vkt;
-static int vk_tier_resident_count(Model *m);
+static int vk_tier_resident_count(Model *m,int *pool);
 static void vk_tier_turn(Model *m);   /* "[VK] tier colibri turn: ..." after a serve turn */
 #ifdef COLI_VULKAN
 static int g_vk_dense;        /* COLI_VK_DENSE=1: run the resident dense matmuls (attention
@@ -3184,12 +3184,14 @@ static void model_init_range(Model *m, const char *snap, int cap,
         for(int i=0;i<m->lora->n;i++){
             LoraTensor *t=&m->lora->t[i];
             if(t->layer>=c->n_layers){ fprintf(stderr,"[LORA] layer %d >= n_layers %d\n",t->layer,c->n_layers); exit(1); }
-            if(t->tgt!=LORA_T_O){ fprintf(stderr,"[LORA] target %s: only self_attn.o_proj is applied in v1\n",
+            Layer *L=&m->L[t->layer];
+            QT *base=t->tgt==LORA_T_O ? &L->o : t->tgt==LORA_T_QA ? &L->q_a :
+                     t->tgt==LORA_T_QB ? &L->q_b : t->tgt==LORA_T_KVA ? &L->kv_a : NULL;
+            if(!base){ fprintf(stderr,"[LORA] target %s: not applied yet (kv_b is absorbed into the attention)\n",
                 lora_tgt_suffix[t->tgt]); exit(1); }
-            QT *base=&m->L[t->layer].o;
             if(t->O!=base->O||t->I!=base->I){
-                fprintf(stderr,"[LORA] layer %d o_proj: adapter [%d,%d]x[%d] vs base [%d,%d]\n",
-                    t->layer,t->O,t->rank,t->I,base->O,base->I); exit(1); }
+                fprintf(stderr,"[LORA] layer %d %s: adapter [%d,%d]x[%d] vs base [%d,%d]\n",
+                    t->layer,lora_tgt_suffix[t->tgt],t->O,t->rank,t->I,base->O,base->I); exit(1); }
         }
         fprintf(stderr,"[LORA] adapter %s: %d tensor(s), rank=%d alpha=%g (%s)\n",
             ad,m->lora->n,m->lora->rank,m->lora->alpha,
@@ -3202,6 +3204,11 @@ static inline void lora_hook(Model *m,int layer,int tgt,const float *x,float *y,
     if(!m->lora) return;
     const LoraTensor *t=lora_find(m->lora,layer,tgt);
     if(t) lora_apply(t,x,y,S);
+}
+/* the fused Vulkan q-prep chain never hands q_a's output back to the host */
+static inline int lora_qkv(Model *m,int layer){
+    return m->lora && (lora_find(m->lora,layer,LORA_T_QA)||lora_find(m->lora,layer,LORA_T_QB)||
+                       lora_find(m->lora,layer,LORA_T_KVA));
 }
 
 static void model_init(Model *m, const char *snap, int cap,
@@ -5168,6 +5175,10 @@ static int attn_pipe_prefill(Model *m, Layer *l, int layer, const float *x, int 
         memcpy(coli_kv_row(m->Rc[layer],pos_base+s,R),chost+(size_t)s*(kvl+R)+kvl,R*4);
     }
     if(m->kv_dev_valid[layer]>pos_base) m->kv_dev_valid[layer]=pos_base;
+    if(g_cuda_enabled && l->kv_b.cuda){
+        int st0=m->kv->kv_start?m->kv->kv_start[layer]:0;
+        coli_cuda_ragged_forget(l->kv_b.cuda,m->kv,pos_base>st0?pos_base-st0:0);
+    }
     m->t_aproj+=now_s()-t0; t0=now_s();
 #ifdef COLI_CUDA
     /* Negativo (2026-07-13): P2P a stella dal device di casa serializza ~95MB/layer
@@ -5358,7 +5369,9 @@ static void attention_rows_ml4(Model *m, Layer *l, int layer, float *x, int S, i
     double ta0=now_s();
     float *Q=falloc((int64_t)S*H*qh), *ctx=falloc((int64_t)S*H*vh), *comp=NULL;
     matmul_qt_ex(Q, x, &l->q_b, S, 0);
-    if(src==layer){ comp=falloc((int64_t)S*(kvl+R)); matmul_qt_ex(comp, x, &l->kv_a, S, 0); }
+    lora_hook(m,layer,LORA_T_QB,x,Q,S);   /* this model's q_proj, loaded as q_b */
+    if(src==layer){ comp=falloc((int64_t)S*(kvl+R)); matmul_qt_ex(comp, x, &l->kv_a, S, 0);
+                    lora_hook(m,layer,LORA_T_KVA,x,comp,S); }
     for(int s=0;s<S;s++){
         KVState *ks=kvs?kvs[s]:m->kv;
         int pos=positions?positions[s]:pos_base+s;
@@ -5597,7 +5610,7 @@ static void attention_rows(Model *m, Layer *l, int layer, float *x, int S, int p
         if(g_vk_qprep<0) g_vk_qprep=getenv("COLI_VK_QPREP")?atoi(getenv("COLI_VK_QPREP")):1;
         float *dbgQ=NULL,*dbgC=NULL;
         if(g_vk_qprep==2){ dbgQ=falloc((int64_t)S*l->q_b.O); dbgC=falloc((int64_t)S*l->kv_a.O); }
-        if(g_vk_qprep && g_vk_dense && l->q_a.fmt==l->kv_a.fmt && l->q_a.fmt==l->q_b.fmt && VK_FMT_OK(&l->q_a)
+        if(g_vk_qprep && g_vk_dense && !lora_qkv(m,layer) && l->q_a.fmt==l->kv_a.fmt && l->q_a.fmt==l->q_b.fmt && VK_FMT_OK(&l->q_a)
            && l->q_a.gs==l->kv_a.gs && l->q_a.gs==l->q_b.gs && VK_MAY(&l->q_a) && VK_MAY(&l->kv_a) && VK_MAY(&l->q_b))
             vk_qp=coli_vk_attn_qprep(layer,
                 &l->q_a.vk, l->q_a.fmt==1?(const void*)l->q_a.q8:(const void*)l->q_a.q4, l->q_a.s, l->q_a.O,
@@ -5619,17 +5632,20 @@ static void attention_rows(Model *m, Layer *l, int layer, float *x, int S, int p
         if(!vk_matmul_qt(&l->q_a, QR, x, S))
 #endif
         matmul_qt_ex(QR, x, &l->q_a, S, 0);
+        lora_hook(m,layer,LORA_T_QA,x,QR,S);
         for(int s=0;s<S;s++){ float *qr=QR+(int64_t)s*c->q_lora;
             rmsnorm(qr, qr, l->q_a_ln, c->q_lora, c->eps); }         /* q_b legge il residuo NORMATO */
 #ifdef COLI_VULKAN
         if(!vk_matmul_qt(&l->q_b, Q, QR, S))
 #endif
         matmul_qt_ex(Q, QR, &l->q_b, S, 0);
+        lora_hook(m,layer,LORA_T_QB,QR,Q,S);
 #ifdef COLI_VULKAN
         if(!vk_pair)
         if(!vk_matmul_qt(&l->kv_a, comp, x, S))
 #endif
         matmul_qt_ex(comp, x, &l->kv_a, S, 0);
+        lora_hook(m,layer,LORA_T_KVA,x,comp,S);
 #ifdef COLI_VULKAN
         }
         if(dbgQ){ float mq=0,mc=0;
@@ -5660,6 +5676,10 @@ static void attention_rows(Model *m, Layer *l, int layer, float *x, int S, int p
 #ifdef COLI_CUDA
         if(ks==m->kv&&m->kv_dev_valid&&layer<=c->n_layers&&m->kv_dev_valid[layer]>pos)
             m->kv_dev_valid[layer]=pos;              /* riga riscritta: l'ombra si accorcia */
+        if(g_cuda_enabled && l->kv_b.cuda && ks){
+            int st0=ks->kv_start?ks->kv_start[layer]:0;
+            coli_cuda_ragged_forget(l->kv_b.cuda,ks,pos>st0?pos-st0:0);
+        }
 #endif
 #ifdef COLI_VULKAN
         if(ks==m->kv&&m->vk_kv_valid&&layer<=c->n_layers&&m->vk_kv_valid[layer]>pos)
@@ -8739,6 +8759,18 @@ static void layers_forward_range(Model *m, float *x, int S, int pos_base,
     layers_forward_rows_range(m,x,S,pos_base,NULL,NULL,layer_begin,layer_end);
 }
 
+#ifdef COLI_CUDA
+static void kv_ragged_invalidate(Model *m, const KVState *k, int from_pos){
+    if(!m||!k||!g_cuda_enabled) return;
+    for(int i=0;i<m->c.n_layers;i++){
+        if(!m->L[i].kv_b.cuda) continue;
+        int st0=k->kv_start?k->kv_start[i]:0;
+        int rel=from_pos>st0?from_pos-st0:0;
+        coli_cuda_ragged_forget(m->L[i].kv_b.cuda,k,rel);
+    }
+}
+#endif
+
 #include "coli_kv_plan.h"   /* the KV cache for the whole context at once (COLI_KV_PLAN) */
 static void kv_alloc(Model *m, int max_t){
     Cfg *c=&m->c;
@@ -8764,6 +8796,7 @@ static void kv_alloc(Model *m, int max_t){
 #endif
 #ifdef COLI_CUDA
     glmu_kv_reset(m);                                    /* the CUDA chain's */
+    kv_ragged_invalidate(m,k,0);
 #endif
     if(k->Lc){ for(int i=0;i<c->n_layers+1;i++){
 #ifdef COLI_METAL
@@ -11193,6 +11226,9 @@ static void serve_ctx_init(Model *m, ServeCtx *s, const char *snap, int slot, in
     if(slot==0) snprintf(s->kv.disk_path,sizeof(s->kv.disk_path),"%s/.coli_kv",snap);
     else snprintf(s->kv.disk_path,sizeof(s->kv.disk_path),"%s/.coli_kv.%d",snap,slot);
     s->len=kv_disk_load(m,s->hist,maxctx); if(s->len>0) s->first=0;
+#ifdef COLI_CUDA
+    if(s->len>0) kv_ragged_invalidate(m,&s->kv,0);
+#endif
 }
 
 static void serve_ctx_free(Model *m, ServeCtx *s){
@@ -11209,7 +11245,7 @@ static void serve_ctx_free(Model *m, ServeCtx *s){
 }
 
 typedef struct {
-    int active, pending, emitted, maximum, prompt_tokens, length_limited;
+    int active, pending, emitted, maximum, prompt_tokens, cached_tokens, length_limited;
     int spec;                            /* single-slot speculation (#492): decode runs through
                                             spec_decode chunks instead of the shared batch */
     float *spec_logit;                   /* continuation logits between chunks; NULL = the last
@@ -11411,9 +11447,9 @@ static void mux_done(Model *m, ServeCtx *sc, ServeReq *r){
     if(g_cluster_n){ int64_t tx,rx; double cl=cluster_window(&r->pb,&tx,&rx);
         printf(" %.3f %lld %lld",cl,(long long)tx,(long long)rx); }
     printf("\n");
-    printf("DONE %llu STAT %d %.2f %.1f %.2f %d %d",r->id,r->emitted,
+    printf("DONE %llu STAT %d %.2f %.1f %.2f %d %d cached=%d",r->id,r->emitted,
            r->emitted/dt,(dh+dm)>0?100.0*dh/(dh+dm):0.0,rss_gb(),
-           r->prompt_tokens,r->length_limited);
+           r->prompt_tokens,r->length_limited,r->cached_tokens);
     cluster_stat_suffix(&r->pb,dt,r->emitted);
     printf("\n");
     fflush(stdout);
@@ -11550,6 +11586,7 @@ static void glm_unpark(Model *m, ServeCtx *sc, int maxctx){
 #endif
 #ifdef COLI_CUDA
         glmu_host_rows(m,&sc->kv,0);
+        kv_ragged_invalidate(m,&sc->kv,0);
 #endif
         kv_disk_truncate(m,g_glm_park_from);   /* the next append writes the conversation's rows past it */
     }
@@ -11786,6 +11823,9 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
         /* kept parked from the last request: the disk's rows past this prefix are no longer the
          * conversation's either, so its return truncates from here */
         if(g_glm_park.on && prefix<g_glm_park_from) g_glm_park_from=prefix;
+#ifdef COLI_CUDA
+        kv_ragged_invalidate(m,&sc->kv,prefix);
+#endif
         kv_disk_truncate(m,sc->len); }
     /* Cross-slot prefix adoption (COLI_KV_SHARE=1): if another slot's history
      * shares a longer prefix with this prompt, copy its KV rows instead of
@@ -11814,6 +11854,7 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
 #endif
 #ifdef COLI_CUDA
             glmu_host_rows(m,&sc->kv,from);
+            kv_ragged_invalidate(m,&sc->kv,from);
 #endif
             sc->len=blen;
             if(m->has_mtp) m->kv_start[cc->n_layers]=-1;   /* MTP rows are per-slot decode state */
@@ -11822,6 +11863,8 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
         }
     }
     int add=nt-sc->len;
+    int cached = echo ? ((echo_pin && prefix > 0 && prefix < nt) ? prefix : 0)
+                      : (add > 0 ? sc->len : (sc->len > 0 ? sc->len - 1 : 0));
     if(add>0) memcpy(sc->hist+sc->len,tmp+sc->len,(size_t)add*sizeof(int));
     fprintf(stderr,"[API] KV slot %d prefix %d/%d token, prefill %d\n",sub.slot,sc->len,nt,add);
     free(tmp);
@@ -11843,7 +11886,7 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
         coli_prompt_break_log(brk.control==1,sc->len,nt);
         if(brk.control==1){ printf("ERROR %llu CANCELLED\n",sub.id); fflush(stdout); return 0; }
         ServeReq *r=&req[sub.slot]; memset(r,0,sizeof(*r));
-        r->id=sub.id; r->prompt_tokens=nt; r->started=now_s(); r->hits0=m->hits; r->miss0=m->miss;
+        r->id=sub.id; r->prompt_tokens=nt; r->cached_tokens=cached; r->started=now_s(); r->hits0=m->hits; r->miss0=m->miss;
         prof_base(m,&r->pb);
         mux_done(m,sc,r);
         return 1;
@@ -11857,7 +11900,7 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
     ServeReq *r=&req[sub.slot]; memset(r,0,sizeof(*r));
     r->id=sub.id; r->maximum=sub.max_tokens; r->temp=sub.temperature; r->top_p=sub.top_p;
     r->logprobs=sub.logprobs;
-    r->prompt_tokens=nt; r->started=now_s(); r->hits0=m->hits; r->miss0=m->miss;
+    r->prompt_tokens=nt; r->cached_tokens=cached; r->started=now_s(); r->hits0=m->hits; r->miss0=m->miss;
     prof_base(m,&r->pb);                 /* a few loads: cheap enough to always track */
     /* Clamp to the KV room WITHOUT flagging: length_limited must mean "the
      * limit is what stopped us", not "the request asked for more than the
@@ -11892,7 +11935,7 @@ static int mux_submit(Model *m, Tok *T, ServeCtx *ctx, ServeReq *req, GrDraft *g
 static void run_serve_mux(Model *m, const char *snap){
     char tkp[2048]; snprintf(tkp,sizeof(tkp),"%s/tokenizer.json",snap);
     Tok T; tok_load(&T,tkp); int eos=tok_id_of(&T,"<|endoftext|>"); stops_arm_tok(&m->c,eos,&T);
-    int maxctx=getenv("CTX")?atoi(getenv("CTX")):4096;
+    int maxctx=getenv("CTX")?atoi(getenv("CTX")):4096; if(maxctx<1) maxctx=4096;
     int nctx=getenv("KV_SLOTS")?atoi(getenv("KV_SLOTS")):1;
     if(nctx<1||nctx>512){fprintf(stderr,"KV_SLOTS must be between 1 and 512\n");exit(2);}
     /* MTP/n-gram speculation is not ragged-safe across KV slots, so multi-slot
@@ -12082,7 +12125,7 @@ static void run_serve(Model *m, const char *snap){
     if(g_temp<0) g_temp=0.7f;            /* auto: 0.7, NON l'1.0 ufficiale — la coda della
                                           * distribuzione int4 e' rumore di quantizzazione */
     int ngen=getenv("NGEN")?atoi(getenv("NGEN")):256;
-    int maxctx=getenv("CTX")?atoi(getenv("CTX")):4096;
+    int maxctx=getenv("CTX")?atoi(getenv("CTX")):4096; if(maxctx<1) maxctx=4096;
     int templ=getenv("CHAT_TEMPLATE")?atoi(getenv("CHAT_TEMPLATE")):1;
     g_kvsave = getenv("KVSAVE")?atoi(getenv("KVSAVE")):1;
     int nctx=getenv("KV_SLOTS")?atoi(getenv("KV_SLOTS")):1;
@@ -12464,9 +12507,12 @@ static void vk_tier_report_run(void){
     if(g_vk_model) XT(report)("run",g_vk_model->hit_pin+g_vk_model->hit_ecache,g_vk_model->miss);
 }
 static void vk_tier_turn(Model *m){ XT(report)("turn",m->hit_pin+m->hit_ecache,m->miss); }
-static int vk_tier_resident_count(Model *m){
-    int n=0; if(!XT(ready)()) return 0;
-    for(int i=0;i<m->c.n_layers;i++) for(int e=0;e<m->c.n_experts;e++) n+=XT(resident)(i,e);
+/* the tier's residents; *pool: those of them in its host pool (RAM) */
+static int vk_tier_resident_count(Model *m,int *pool){
+    int n=0; *pool=0; if(!XT(ready)()) return 0;
+    for(int i=0;i<m->c.n_layers;i++) for(int e=0;e<m->c.n_experts;e++){
+        const int held=XT(map_tier)(i,e); n+=held!=0; *pool+=held==1;
+    }
     return n;
 }
 #ifdef COLI_CUDA
@@ -13127,6 +13173,7 @@ static void pin_load(Model *m, const char *statspath, double gb, int trusted){
         ram_env=coli_clamp_ram_gb(ram_env,g_mem_avail_boot,
             getenv("COLI_RAM_OVERCOMMIT")?atoi(getenv("COLI_RAM_OVERCOMMIT")):0);
         int est_ctx=getenv("CTX")?atoi(getenv("CTX")):4096;   /* stesso default del call site */
+        if(est_ctx<1) est_ctx=4096;
         double avail=expert_avail(m,ram_env,m->ebits,est_ctx);
         pin_budget_b=avail>0?avail:0.0;
     } else pin_budget_b=gb*1e9;
@@ -14095,7 +14142,7 @@ static void glm_dho_start(Model *m){
 #ifdef COLI_CUDA
     cuda = g_cuda_enabled;
 #endif
-    if(cuda || g_kv8 || g_tq || g_pilot || m->c.ml4) chain = COLI_VK_CHAIN_OFF;   /* glmc_start keeps it off */
+    if(cuda || g_kv8 || g_tq || g_pilot || m->c.ml4 || m->lora) chain = COLI_VK_CHAIN_OFF;   /* glmc_start keeps it off */
     int slots = getenv("KV_SLOTS") ? atoi(getenv("KV_SLOTS")) : 1;
     DhoPass p = {0};
     const char *xv = getenv("COLI_EXACT_VERIFY");   /* exact_verify_on() prints its line later, where it always did */
@@ -14267,7 +14314,8 @@ int main(int argc, char **argv){
          * a core's SMT siblings are numbered side by side (Intel's hybrid CPUs on Linux: CPUs
          * 0,1 are P-core 0) a team of the physical-core count landed on half the cores, both
          * threads of each. i5-13500, Mistral-Large-4 decode: the 6-thread team on CPUs 0-5. */
-        setenv("OMP_PLACES","cores",0);
+        { char places[4096];   /* a place per core, the performance cores first (coli_omp_places) */
+          setenv("OMP_PLACES", coli_omp_places(places, sizeof places), 0); }
         setenv("OMP_DYNAMIC","FALSE",0);       /* fixed team size: no per-region thread-count churn */
         setenv("COLI_OMP_TUNED","1",1);
 #ifdef __linux__
@@ -15065,6 +15113,7 @@ int main(int argc, char **argv){
      * conosce la TUA storia, la LRU si adatta alla sessione). AUTOPIN=0 disattiva. */
     { double ram_env = getenv("RAM_GB")?atof(getenv("RAM_GB")):0.0;
       int est_ctx = getenv("CTX")?atoi(getenv("CTX")):4096;   /* stesso default di run_serve */
+      if(est_ctx<1) est_ctx=4096;
       /* An integrated GPU's expert tier is RAM too. It is not reserved here: the shared
        * tier (vk_tier_start, at the end of init) sizes itself from what MemAvailable has
        * left once this LRU has grown to its cap (VktConfig.ram_reserve). */

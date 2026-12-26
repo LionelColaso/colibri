@@ -2799,10 +2799,10 @@ static int serve_read_cmd(FILE *in, FILE *out, const char *cur_id) {
         return -1;
     }
     if (result != COLI_SERVE_READ_OK) return 0;
-    if (command.kind == COLI_SERVE_COMMAND_CANCEL) {
-        int cancelled = cur_id && !strcmp(command.id, cur_id);
+    if (command.kind == COLI_SERVE_COMMAND_CANCEL || command.kind == COLI_SERVE_COMMAND_STOP) {
+        int stopped = cur_id && !strcmp(command.id, cur_id);
         coli_serve_command_dispose(&command);
-        return cancelled;
+        return stopped;
     }
     if (command.kind == COLI_SERVE_COMMAND_SUBMIT) {
         if (g_qn < SRV_QMAX) {
@@ -2846,7 +2846,7 @@ static void serve_hits(Model *m) {
 static int kv_prefix_off(void){ const char *e = getenv("COLI_KV_PREFIX"); return e && *e == '0'; }
 
 /* The counters when a request's prefill began: DONE and PROF report its share. */
-typedef struct { double t0, attn0, moe0, head0; uint64_t h0, m0, disk0; long long fwd0; } OlmReqClock;
+typedef struct { double t0, attn0, moe0, head0; uint64_t h0, m0, disk0; long long fwd0; int cached_tokens; } OlmReqClock;
 
 /* A short request between two turns of the conversation the Model holds (park.h): the
  * conversation's first rows of every layer's K and V aside with its tokens; the next request
@@ -3116,6 +3116,7 @@ static int olm_serve_start(Model *m, Tok *T, SReq *q, int ctx_cap, int **ids_out
     clk->disk0 = __atomic_load_n(&m->disk_ns, __ATOMIC_RELAXED);
     clk->attn0 = g_prof_attn_s; clk->moe0 = g_prof_moe_s; clk->head0 = g_prof_head_s;
     clk->fwd0 = g_prof_forwards;
+    clk->cached_tokens = reuse;
     /* `reuse` is the ABSOLUTE position of the first fresh token: attention
      * and the KV rows are position-indexed, so this has to be the real
      * offset, not a count of what is left to do. */
@@ -3218,7 +3219,7 @@ static int serve_one_turn(Model *m, Tok *T, SReq *q, int ctx_cap) {
         .prompt_tokens = np,
         .length_limited = limited,
     };
-    coli_serve_write_done(stdout, q->id, &done);
+    coli_serve_write_done_cached(stdout, q->id, &done, clk.cached_tokens);
     /* PROF: per-turn phase timings for the dashboard, field order the protocol's:
      * disk, wait, matmul, attention, lm_head, forwards. disk is what the expert
      * loads took (#1449 first half); matmul is the MoE block time minus that
@@ -3314,13 +3315,16 @@ static void serve_hwinfo(Model *m) {
 
 static void serve_tiers_emap(Model *m) {
     Cfg *c = &m->c; int E = c->n_experts;
-    int filled = 0;
-    for (int i = 0; i < c->n_layers; i++) filled += m->cache[i].n;
     int64_t I = c->inter, D = c->hidden;
     /* per-expert resident bytes: int8 gate/up/down + one f32 scale per row */
-    int64_t slotb = 3*I*D + (2*I+D)*4;
-    printf("TIERS 0 %d %d 0.00 %.2f\n", filled, c->n_layers*E - filled, filled*(double)slotb/1e9);
-    /* EMAP: 1 byte/expert hex — tier(2b: 0=disk 1=RAM 2=Vulkan device)<<6 | heat(6b: log2 usage) */
+    int64_t slotb = 3*I*D + (2*I+D)*4, devb = slotb;
+    int chain = 0;   /* COLI_CUDA=1's chain: every expert on the card */
+#ifdef COLI_CUDA
+    if (g_occ && g_occ->ok && !g_occ->failed) { chain = 1; devb = (int64_t)occ_stride(m); }
+#endif
+    /* EMAP: 1 byte/expert hex — tier(2b: 0=disk 1=RAM 2=the CUDA or Vulkan device)<<6 | heat(6b: log2 usage).
+     * TIERS counts the same tiers, an expert once: one on the device is a VRAM expert even with a RAM copy. */
+    int tiers[3] = {0, 0, 0};
     char *hex = malloc((size_t)c->n_layers*E*2 + 1); int w = 0;
     for (int i = 0; i < c->n_layers; i++) {
         LCache *lc = &m->cache[i];
@@ -3328,15 +3332,23 @@ static void serve_tiers_emap(Model *m) {
             int tier = 0;
             for (int z = 0; z < lc->n; z++) if (lc->slots[z].eid == e) { tier = 1; break; }
 #ifdef COLI_VULKAN
-            if (vkt_resident(i, e)) tier = 2;   /* on the Vulkan device */
+            int held = vkt_map_tier(i, e);   /* 2 on the device, 1 in its host pool (RAM) */
+            if (held) tier = held;
 #endif
+            if (chain) tier = 2;
+            tiers[tier]++;
             uint32_t u = m->freq[i] ? m->freq[i][e] : 0;
             int heat = 0; while (u) { heat++; u >>= 1; } if (heat > 63) heat = 63;
             int b = (tier << 6) | heat;
-            hex[w++] = "0123456789abcdef"[b >> 4];
-            hex[w++] = "0123456789abcdef"[b & 15];
+            if (hex) {
+                hex[w++] = "0123456789abcdef"[b >> 4];
+                hex[w++] = "0123456789abcdef"[b & 15];
+            }
         }
     }
+    printf("TIERS %d %d %d %.2f %.2f\n", tiers[2], tiers[1], tiers[0],
+           tiers[2]*(double)devb/1e9, tiers[1]*(double)slotb/1e9);
+    if (!hex) { fflush(stdout); return; }
     hex[w] = 0;
     printf("EMAP %d %d %s\n", c->n_layers, E, hex);
     fflush(stdout); free(hex);
@@ -3349,11 +3361,11 @@ static void serve_tiers_emap(Model *m) {
  * picks the next token of each active request and runs one forward over a row of
  * each (olm_step_rows): the matrices and the experts are read once for all of them.
  * A request's frames are a lone request's; they interleave by id. As alone, CANCEL
- * ends a request with DONE and STOP is not read. */
+ * and STOP end a request early with DONE (length_limited=0). */
 
 typedef struct {
     SReq q;
-    int active, cancel, limited;
+    int active, cancel, stop, limited;
     int *ids, np, gen;
     float *lo;                  /* the logits the next pick reads */
     OlmReqClock clk;
@@ -3369,7 +3381,7 @@ static void olm_mux_bind(Model *m, int slot) {
 /* A request's end, as serve_one ends one. */
 static void olm_mux_finish(Model *m, OlmMuxReq *r) {
     free(r->lo); r->lo = NULL; free(r->ids); r->ids = NULL; r->active = 0;
-    if (r->cancel) r->limited = 0;
+    if (r->cancel || r->stop) r->limited = 0;
     double dt = now_s() - r->clk.t0;
     double tot = (double)(m->hits - r->clk.h0 + m->miss - r->clk.m0);
     ColiServeDone done = {
@@ -3380,7 +3392,7 @@ static void olm_mux_finish(Model *m, OlmMuxReq *r) {
         .prompt_tokens = r->np,
         .length_limited = r->limited,
     };
-    coli_serve_write_done(stdout, r->q.id, &done);
+    coli_serve_write_done_cached(stdout, r->q.id, &done, r->clk.cached_tokens);
     double disk_s = (double)(__atomic_load_n(&m->disk_ns, __ATOMIC_RELAXED) - r->clk.disk0) / 1e9;
     double matmul_s = (g_prof_moe_s - r->clk.moe0) - disk_s; if (matmul_s < 0.0) matmul_s = 0.0;
     printf("PROF %.6f %d %d %.6f 0.0 %.6f %.6f %.6f %lld\n", dt, r->np, r->gen, disk_s, matmul_s,
@@ -3393,7 +3405,7 @@ static void olm_mux_finish(Model *m, OlmMuxReq *r) {
  * with the token when the request goes on, 0 when it ended. */
 static int olm_mux_pick(Model *m, Tok *T, OlmMuxReq *r, int ctx_cap, int *tk_out) {
     Cfg *c = &m->c;
-    if (r->cancel || r->gen >= r->q.max_tok) { olm_mux_finish(m, r); return 0; }
+    if (r->cancel || r->stop || r->gen >= r->q.max_tok) { olm_mux_finish(m, r); return 0; }
     g_temp = r->q.temp; g_nuc = r->q.top_p;
     int nt = pick_tok(r->lo, c->vocab, -1);
     char lptail[1024]; lptail[0] = 0;
@@ -3429,8 +3441,11 @@ static void serve_mux(Model *m, Tok *T, int ctx_cap) {
                 if (command.kind == COLI_SERVE_COMMAND_SUBMIT) coli_serve_write_error(stdout, command.id, "bad submit header");
                 coli_serve_command_dispose(&command);
             } else if (result == COLI_SERVE_READ_OK) {
-                if (command.kind == COLI_SERVE_COMMAND_CANCEL) {
-                    for (int i = 0; i < n; i++) if (rq[i].active && !strcmp(rq[i].q.id, command.id)) rq[i].cancel = 1;
+                if (command.kind == COLI_SERVE_COMMAND_CANCEL || command.kind == COLI_SERVE_COMMAND_STOP) {
+                    for (int i = 0; i < n; i++) if (rq[i].active && !strcmp(rq[i].q.id, command.id)) {
+                        if (command.kind == COLI_SERVE_COMMAND_STOP) rq[i].stop = 1;
+                        else rq[i].cancel = 1;
+                    }
                 } else if (command.kind == COLI_SERVE_COMMAND_SUBMIT) {
                     if (command.slot < 0 || command.slot >= n) coli_serve_write_error(stdout, command.id, "invalid cache slot");
                     else if (rq[command.slot].active) coli_serve_write_error(stdout, command.id, "SLOT_BUSY");
